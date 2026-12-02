@@ -1,0 +1,47 @@
+name: Validate workflow dependencies
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate the caller's workflow files
+        shell: bash
+        run: |
+          ruby <<'RUBY'
+          require "yaml"
+          errors = []
+          Dir.glob(".github/workflows/*.{yml,yaml}").sort.each do |file|
+            workflow = YAML.safe_load(File.read(file), aliases: true)
+            jobs = workflow.fetch("jobs")
+            if !workflow.key?("permissions") && jobs.values.any? { |job| !job.key?("permissions") }
+              errors << "#{file} needs explicit workflow or job permissions"
+            end
+            jobs.each do |name, job|
+              ([job] + job.fetch("steps", [])).each do |step|
+                use = step["uses"]
+                next unless use
+                next if use.start_with?("./")
+                pinned = if use.start_with?("docker://")
+                  use.match?(/@sha256:[0-9a-f]{64}\z/)
+                else
+                  use.match?(/@[0-9a-f]{40}\z/)
+                end
+                errors << "#{file} #{name} uses a mutable reference" unless pinned
+              end
+            end
+          end
+          abort(errors.join("\n")) unless errors.empty?
+          RUBY
